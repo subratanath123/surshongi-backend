@@ -57,6 +57,7 @@ public class CommunityRepository {
     db.put("messages", mapAll("chat_messages", this::message, Sort.by(Sort.Direction.ASC, "createdAt")));
     db.put("orders", mapAll("service_orders", this::order, createdDesc()));
     db.put("reviews", mapAll("order_reviews", this::review, createdDesc()));
+    db.put("notifications", mapAll("notifications", this::notice, createdDesc()));
     return db;
   }
 
@@ -133,31 +134,76 @@ public class CommunityRepository {
     mongo.save(toDoc(str(group.get("id")), group), "groups");
   }
 
-  public boolean addGroupMember(String groupId, String ownerId, String memberId) {
+  /** Returns false when the caller is not the owner or the team is full. */
+  public boolean inviteGroupMember(String groupId, String ownerId, String memberId) {
     Document group = find("groups", groupId);
     if (group == null || !ownerId.equals(str(group.get("ownerId"))) || ownerId.equals(memberId)) return false;
-    List<String> members = new ArrayList<>(strings(group.get("memberIds")));
-    if (members.contains(memberId)) return true;
-    if (members.size() >= 24) return false;
-    members.add(memberId);
-    saveGroupMembers(groupId, ownerId, members);
+    List<String> members = strings(group.get("memberIds"));
+    List<String> invited = strings(group.get("invitedIds"));
+    if (members.contains(memberId) || invited.contains(memberId)) return true;
+    if (members.size() + invited.size() >= 24) return false;
+    mongo.updateFirst(byId(groupId), new Update().addToSet("invitedIds", memberId), "groups");
     return true;
+  }
+
+  public boolean answerGroupInvite(String groupId, String userId, boolean accept) {
+    Query invited = Query.query(Criteria.where("_id").is(groupId).and("invitedIds").is(userId));
+    Update update = new Update().pull("invitedIds", userId);
+    if (accept) update.addToSet("memberIds", userId);
+    return mongo.updateFirst(invited, update, "groups").getMatchedCount() > 0;
   }
 
   public boolean removeGroupMember(String groupId, String ownerId, String memberId) {
-    Document group = find("groups", groupId);
-    if (group == null || !ownerId.equals(str(group.get("ownerId")))) return false;
-    List<String> members = new ArrayList<>(strings(group.get("memberIds")));
-    members.remove(memberId);
-    saveGroupMembers(groupId, ownerId, members);
-    return true;
+    return mongo.updateFirst(
+        Query.query(Criteria.where("_id").is(groupId).and("ownerId").is(ownerId)),
+        new Update().pull("memberIds", memberId).pull("invitedIds", memberId),
+        "groups").getMatchedCount() > 0;
   }
 
-  public void saveGroupMembers(String groupId, String ownerId, List<String> memberIds) {
-    mongo.updateFirst(
-        Query.query(Criteria.where("_id").is(groupId).and("ownerId").is(ownerId)),
-        new Update().set("memberIds", memberIds),
-        "groups");
+  public boolean leaveGroup(String groupId, String userId) {
+    return mongo.updateFirst(
+        Query.query(Criteria.where("_id").is(groupId).and("memberIds").is(userId)),
+        new Update().pull("memberIds", userId),
+        "groups").getMatchedCount() > 0;
+  }
+
+  public void insertNotice(String userId, String kind, String actorId, String targetId) {
+    if (userId == null || userId.equals(actorId)) return;
+    Document doc = new Document("_id", "ntf-" + java.util.UUID.randomUUID())
+        .append("userId", userId)
+        .append("kind", kind)
+        .append("actorId", actorId)
+        .append("targetId", targetId)
+        .append("createdAt", new java.util.Date());
+    mongo.save(doc, "notifications");
+  }
+
+  public void markNoticesRead(String userId) {
+    mongo.updateMulti(
+        Query.query(Criteria.where("userId").is(userId).and("readAt").exists(false)),
+        new Update().set("readAt", new java.util.Date()),
+        "notifications");
+  }
+
+  public boolean updateGroup(String groupId, String ownerId, Map<String, Object> fields) {
+    Update update = new Update();
+    fields.forEach((key, value) -> {
+      if (value == null) update.unset(key);
+      else update.set(key, value);
+    });
+    return mongo.updateFirst(
+        Query.query(Criteria.where("_id").is(groupId).and("ownerId").is(ownerId)), update, "groups")
+        .getMatchedCount() > 0;
+  }
+
+  /** Removes the profile together with everything published under it. */
+  public boolean deleteGroup(String groupId, String ownerId) {
+    long removed = mongo.remove(
+        Query.query(Criteria.where("_id").is(groupId).and("ownerId").is(ownerId)), "groups").getDeletedCount();
+    if (removed == 0) return false;
+    mongo.remove(Query.query(Criteria.where("musicianId").is(groupId)), "community_posts");
+    mongo.remove(Query.query(Criteria.where("hostId").is(groupId)), "events");
+    return true;
   }
 
   public void insertEvent(Map<String, Object> event) {
@@ -238,6 +284,15 @@ public class CommunityRepository {
     mongo.updateFirst(byId(userId), update, "users");
   }
 
+  public void updateGroupPhotos(String groupId, String avatar, String cover, Integer position) {
+    if (avatar == null && cover == null && position == null) return;
+    Update update = new Update();
+    if (avatar != null) update.set("avatarUrl", avatar);
+    if (cover != null) update.set("coverUrl", cover);
+    if (position != null) update.set("coverPositionY", Math.max(0, Math.min(100, position)));
+    mongo.updateFirst(byId(groupId), update, "groups");
+  }
+
   public void insertShowcase(Map<String, Object> item) {
     mongo.save(toDoc(str(item.get("id")), item), "showcase_items");
   }
@@ -271,20 +326,24 @@ public class CommunityRepository {
     mongo.remove(Query.query(Criteria.where("_id").is(postId).and("musicianId").is(musicianId)), "community_posts");
   }
 
-  public void toggleLove(String postId, String userId) {
+  /** Returns true when the post is loved after the toggle. */
+  public boolean toggleLove(String postId, String userId) {
     Document post = find("community_posts", postId);
-    if (post == null) return;
+    if (post == null) return false;
     List<String> loved = new ArrayList<>(strings(post.get("lovedBy")));
     boolean already = loved.contains(userId);
     if (already) loved.remove(userId);
     else loved.add(userId);
     int loves = Math.max(0, num(post.get("loves")) + (already ? -1 : 1));
     mongo.updateFirst(byId(postId), new Update().set("loves", loves).set("lovedBy", loved), "community_posts");
+    return !already;
   }
 
-  public void toggleFollow(String followerId, String musicianId) {
+  /** Returns true when the follow exists after the toggle. */
+  public boolean toggleFollow(String followerId, String musicianId) {
     Query existing = Query.query(Criteria.where("followerId").is(followerId).and("musicianId").is(musicianId));
-    if (mongo.exists(existing, "user_follows")) {
+    boolean following = !mongo.exists(existing, "user_follows");
+    if (!following) {
       mongo.remove(existing, "user_follows");
     } else {
       Document follow = new Document("_id", followerId + ":" + musicianId)
@@ -294,6 +353,7 @@ public class CommunityRepository {
     }
     long count = mongo.count(Query.query(Criteria.where("musicianId").is(musicianId)), "user_follows");
     mongo.updateFirst(byId(musicianId), new Update().set("followers", (int) count), "users");
+    return following;
   }
 
   public void rate(String raterId, String musicianId, int rating) {
@@ -680,10 +740,11 @@ public class CommunityRepository {
     row.put("id", idOf(doc));
     row.put("ownerId", str(doc.get("ownerId")));
     row.put("memberIds", strings(doc.get("memberIds")));
+    row.put("invitedIds", strings(doc.get("invitedIds")));
     row.put("accountKind", kind);
     put(row, "avatarUrl", strOrNull(doc.get("avatarUrl")));
     put(row, "coverUrl", strOrNull(doc.get("coverUrl")));
-    row.put("coverPositionY", 50);
+    row.put("coverPositionY", doc.get("coverPositionY") instanceof Number n ? n.intValue() : 50);
     row.put("isPrivate", false);
     row.put("selfieVerified", false);
     row.put("profileCompleted", true);
@@ -704,6 +765,7 @@ public class CommunityRepository {
     row.put("bio", str(doc.get("bio")));
     row.put("bioBn", str(doc.get("bioBn")).isEmpty() ? str(doc.get("bio")) : str(doc.get("bioBn")));
     row.put("openToWork", "agency".equals(kind));
+    putNum(row, "priceFromBdt", doc.get("priceFromBdt"));
     row.put("mood", List.of());
     row.put("moodBn", List.of());
     row.put("moodTerms", List.of());
@@ -773,6 +835,18 @@ public class CommunityRepository {
     row.put("createdAt", iso(doc.get("createdAt")));
     put(row, "deliveredAt", isoOrNull(doc.get("deliveredAt")));
     put(row, "completedAt", isoOrNull(doc.get("completedAt")));
+    return row;
+  }
+
+  private Map<String, Object> notice(Document doc) {
+    Map<String, Object> row = new LinkedHashMap<>();
+    row.put("id", idOf(doc));
+    row.put("userId", str(doc.get("userId")));
+    row.put("kind", str(doc.get("kind")));
+    row.put("actorId", str(doc.get("actorId")));
+    row.put("targetId", str(doc.get("targetId")));
+    row.put("createdAt", iso(doc.get("createdAt")));
+    row.put("read", doc.get("readAt") != null);
     return row;
   }
 

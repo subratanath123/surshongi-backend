@@ -9,6 +9,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -72,7 +73,12 @@ public class CommunityActions {
       case "confirmBkashPayment" -> confirmTrx(me, body, db);
       case "disputeBkashPayment" -> disputeTrx(me, body, db);
       case "createGroup" -> createGroup(me, body);
+      case "updateGroup" -> updateGroup(me, body);
+      case "deleteGroup" -> deleteGroup(me, body);
       case "addGroupMember" -> addGroupMember(me, body, db);
+      case "answerGroupInvite" -> answerGroupInvite(me, body, db);
+      case "leaveGroup" -> leaveGroup(me, body);
+      case "markNotificationsRead" -> markNotificationsRead(me);
       case "removeGroupMember" -> removeGroupMember(me, body);
       case "createEvent" -> createEvent(me, body);
       default -> throw new ApiException(400, "Unknown action");
@@ -214,8 +220,21 @@ public class CommunityActions {
     if (body.get("coverPositionY") instanceof Number n && Double.isFinite(n.doubleValue())) {
       position = Math.min(100, Math.max(0, (int) Math.round(n.doubleValue())));
     }
+    String target = clean(body.get("userId"), 48);
+    if (!target.isEmpty() && !target.equals(me)) {
+      if (!repo.canPostAs(me, target)) throw new ApiException(403, "You cannot change this profile.");
+      repo.updateGroupPhotos(target, media(body.get("avatarUrl")), media(body.get("coverUrl")), position);
+      return userResponse(me);
+    }
     repo.updatePhotos(me, media(body.get("avatarUrl")), media(body.get("coverUrl")), position);
     return userResponse(me);
+  }
+
+  private String profileFor(String me, Map<String, Object> body) {
+    String target = clean(body.get("musicianId"), 48);
+    if (target.isEmpty() || target.equals(me)) return me;
+    if (!repo.canPostAs(me, target)) throw new ApiException(403, "You cannot add to this profile.");
+    return target;
   }
 
   private Map<String, Object> collection(String me, Map<String, Object> body) {
@@ -228,7 +247,7 @@ public class CommunityActions {
       throw new ApiException(400, "A valid YouTube link or audio file is required.");
     }
     Map<String, Object> item = showcase(
-        id("col-"), me, kind, title,
+        id("col-"), profileFor(me, body), kind, title,
         "youtube".equals(kind) ? youtubeId : null,
         "audio".equals(kind) ? audioSrc : null,
         textOr(clean(body.get("duration"), 20), "youtube".equals(kind) ? "Video" : "Audio"),
@@ -306,8 +325,11 @@ public class CommunityActions {
   }
 
   private Map<String, Object> love(String me, Map<String, Object> body, Map<String, Object> db) {
-    if (find(posts(db), str(body.get("postId"))) == null) throw new ApiException(404, "Post not found.");
-    repo.toggleLove(str(body.get("postId")), me);
+    Map<String, Object> post = find(posts(db), str(body.get("postId")));
+    if (post == null) throw new ApiException(404, "Post not found.");
+    if (repo.toggleLove(str(post.get("id")), me)) {
+      repo.insertNotice(str(post.get("musicianId")), "love", me, str(post.get("id")));
+    }
     return respond(me, Map.of());
   }
 
@@ -315,7 +337,7 @@ public class CommunityActions {
     String musicianId = str(body.get("musicianId"));
     if (find(users(db), musicianId) == null) throw new ApiException(404, "Musician not found.");
     if (me.equals(musicianId)) throw new ApiException(400, "You cannot follow yourself.");
-    repo.toggleFollow(me, musicianId);
+    if (repo.toggleFollow(me, musicianId)) repo.insertNotice(musicianId, "follow", me, musicianId);
     return respond(me, Map.of());
   }
 
@@ -516,33 +538,76 @@ public class CommunityActions {
     return body;
   }
 
-  private Map<String, Object> createGroup(String me, Map<String, Object> body) {
+  /** Same details a musician or agency gives when they finish their own profile. */
+  private Map<String, Object> groupFields(Map<String, Object> body) {
     String kind = "agency".equals(str(body.get("kind"))) ? "agency" : "group";
     String name = clean(body.get("name"), 80);
     String city = clean(body.get("city"), 60);
-    String bio = clean(body.get("bio"), 500);
-    if (name.isEmpty() || city.isEmpty() || bio.length() < 20) {
-      throw new ApiException(400, "Name, city, and a short description are required.");
+    String bio = clean(body.get("bio"), 2000);
+    if (name.isEmpty() || city.isEmpty() || bio.length() < 30) {
+      throw new ApiException(400, "Name, city, and a description of at least 30 characters are required.");
     }
+    List<String> skills = tags(body.get("instruments"));
+    List<String> styles = tags(body.get("genres"));
+    if (skills.isEmpty() || styles.isEmpty()) {
+      throw new ApiException(400, "Add at least one skill and one style.");
+    }
+    String avatar = media(body.get("avatarUrl"));
+    if (avatar == null) throw new ApiException(400, "A profile picture is required.");
+    Map<String, Object> fields = new LinkedHashMap<>();
+    fields.put("kind", kind);
+    fields.put("name", name);
+    fields.put("nameBn", name);
+    fields.put("city", city);
+    fields.put("cityBn", city);
+    fields.put("cityTerms", List.of(city.toLowerCase(Locale.ROOT)));
+    fields.put("bio", bio);
+    fields.put("bioBn", bio);
+    fields.put("instruments", skills);
+    fields.put("instrumentsBn", skills);
+    fields.put("genres", styles);
+    fields.put("genresBn", styles);
+    fields.put("genreTerms", styles.stream().map(style -> style.toLowerCase(Locale.ROOT)).toList());
+    fields.put("avatarUrl", avatar);
+    fields.put("coverUrl", media(body.get("coverUrl")));
+    Integer price = positive(body.get("priceFromBdt"));
+    fields.put("priceFromBdt", price == null ? null : Math.min(price, 10_000_000));
+    return fields;
+  }
+
+  private static List<String> tags(Object value) {
+    List<String> out = new ArrayList<>();
+    for (String raw : strings(value)) {
+      String tag = clean(raw, 40);
+      if (!tag.isEmpty() && out.stream().noneMatch(tag::equalsIgnoreCase)) out.add(tag);
+      if (out.size() == 12) break;
+    }
+    return out;
+  }
+
+  private Map<String, Object> createGroup(String me, Map<String, Object> body) {
     Map<String, Object> group = new LinkedHashMap<>();
     String id = id("grp-");
     group.put("id", id);
     group.put("ownerId", me);
-    group.put("kind", kind);
-    group.put("name", name);
-    group.put("nameBn", name);
-    group.put("city", city);
-    group.put("cityBn", city);
-    group.put("cityTerms", List.of(city.toLowerCase()));
-    group.put("bio", bio);
-    group.put("bioBn", bio);
+    group.putAll(groupFields(body));
+    group.values().removeIf(java.util.Objects::isNull);
     group.put("memberIds", List.of());
-    group.put("instruments", List.of());
-    group.put("genres", List.of());
-    putIf(group, "avatarUrl", media(body.get("avatarUrl")));
     group.put("createdAt", now());
     repo.insertGroup(group);
     return respond(me, Map.of("groupId", id));
+  }
+
+  private Map<String, Object> updateGroup(String me, Map<String, Object> body) {
+    String groupId = clean(body.get("groupId"), 48);
+    if (!repo.updateGroup(groupId, me, groupFields(body))) throw new ApiException(403, "Only the owner can edit this profile.");
+    return respond(me, Map.of());
+  }
+
+  private Map<String, Object> deleteGroup(String me, Map<String, Object> body) {
+    String groupId = clean(body.get("groupId"), 48);
+    if (!repo.deleteGroup(groupId, me)) throw new ApiException(403, "Only the owner can delete this profile.");
+    return respond(me, Map.of());
   }
 
   private Map<String, Object> addGroupMember(String me, Map<String, Object> body, Map<String, Object> db) {
@@ -550,7 +615,33 @@ public class CommunityActions {
     String memberId = clean(body.get("memberId"), 48);
     Map<String, Object> person = find(users(db), memberId);
     if (person == null || person.get("ownerId") != null) throw new ApiException(404, "That person is not on SurShongi.");
-    if (!repo.addGroupMember(groupId, me, memberId)) throw new ApiException(403, "Only the owner can add a member.");
+    if (!repo.inviteGroupMember(groupId, me, memberId)) throw new ApiException(403, "Only the owner can invite, and a team holds 24 people.");
+    Map<String, Object> group = find(users(db), groupId);
+    Map<String, Object> owner = find(users(db), me);
+    String groupName = group == null ? "a group" : str(group.get("name"));
+    String ownerName = owner == null ? "Someone" : str(owner.get("name"));
+    push.notify(memberId, "SurShongi", ownerName + " invited you to join " + groupName, "/u/" + groupId);
+    return respond(me, Map.of());
+  }
+
+  private Map<String, Object> answerGroupInvite(String me, Map<String, Object> body, Map<String, Object> db) {
+    String groupId = clean(body.get("groupId"), 48);
+    boolean accept = Boolean.TRUE.equals(body.get("accept"));
+    if (!repo.answerGroupInvite(groupId, me, accept)) throw new ApiException(404, "This invitation is no longer open.");
+    if (accept) {
+      Map<String, Object> group = find(users(db), groupId);
+      if (group != null) repo.insertNotice(str(group.get("ownerId")), "inviteAccepted", me, groupId);
+    }
+    return respond(me, Map.of());
+  }
+
+  private Map<String, Object> leaveGroup(String me, Map<String, Object> body) {
+    if (!repo.leaveGroup(clean(body.get("groupId"), 48), me)) throw new ApiException(404, "You are not on this team.");
+    return respond(me, Map.of());
+  }
+
+  private Map<String, Object> markNotificationsRead(String me) {
+    repo.markNoticesRead(me);
     return respond(me, Map.of());
   }
 
@@ -649,6 +740,15 @@ public class CommunityActions {
     }
     scoped.put("orders", orders);
     scoped.put("reviews", db.get("reviews"));
+    List<Map<String, Object>> notices = new ArrayList<>();
+    if (viewerId != null && db.get("notifications") instanceof List<?> all) {
+      for (Object row : all) {
+        if (row instanceof Map<?, ?> notice && viewerId.equals(notice.get("userId")) && notices.size() < 40) {
+          notices.add((Map<String, Object>) notice);
+        }
+      }
+    }
+    scoped.put("notifications", notices);
     return scoped;
   }
 

@@ -64,6 +64,16 @@ public class PushService {
     });
   }
 
+  public void notify(String userId, String title, String body, String path) {
+    Thread.startVirtualThread(() -> {
+      try {
+        for (String token : repo.pushTokens(userId)) send(token, title, body, siteUrl + path);
+      } catch (Exception err) {
+        log.warn("Notification failed: {}", err.getMessage());
+      }
+    });
+  }
+
   private void send(String token, String title, String body, String url) throws Exception {
     Credentials creds = credentials();
     if (creds == null) return;
