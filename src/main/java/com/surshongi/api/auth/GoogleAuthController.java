@@ -62,8 +62,8 @@ public class GoogleAuthController {
 
   @GetMapping({"/api/auth/google", "/auth/google"})
   public ResponseEntity<Void> start(HttpServletRequest request) {
-    String locale = "en".equals(request.getParameter("locale")) ? "en" : "bn";
-    String register = "en".equals(locale) ? "/en/register" : "/register";
+    String locale = "bn".equals(request.getParameter("locale")) ? "bn" : "en";
+    String register = "bn".equals(locale) ? "/bn/register" : "/register";
     String host = forwardedHost(request);
     String siteHost = URI.create(siteUrl).getHost() + portSuffix(URI.create(siteUrl));
     if (host != null && !host.equalsIgnoreCase(siteHost)) {
@@ -96,8 +96,8 @@ public class GoogleAuthController {
   })
   public ResponseEntity<Void> callback(HttpServletRequest request) {
     String state = request.getParameter("state") == null ? "" : request.getParameter("state");
-    String locale = state.endsWith(":en") ? "en" : "bn";
-    String register = "en".equals(locale) ? "/en/register" : "/register";
+    String locale = state.endsWith(":bn") ? "bn" : "en";
+    String register = "bn".equals(locale) ? "/bn/register" : "/register";
     String error = request.getParameter("error");
     String code = request.getParameter("code");
     String saved = sessions.readCookie(request, SessionService.OAUTH_COOKIE);
@@ -124,7 +124,7 @@ public class GoogleAuthController {
       activity.record("login", String.valueOf(user.get("id")), text(user.get("name")), email, "/");
       boolean completed = Boolean.TRUE.equals(user.get("profileCompleted"));
       String destination = completed
-          ? ("en".equals(locale) ? "/en/u/" : "/u/") + user.get("id")
+          ? ("bn".equals(locale) ? "/bn/u/" : "/u/") + user.get("id")
           : register + "?sso_success=1";
       return ResponseEntity.status(302)
           .header(HttpHeaders.SET_COOKIE, sessions.clearOauthCookie())
