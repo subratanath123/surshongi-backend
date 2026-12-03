@@ -566,8 +566,10 @@ public class CommunityActions {
     if (host.isEmpty()) host = me;
     else if (!host.equals(me) && !repo.canPostAs(me, host)) throw new ApiException(403, "You cannot publish for this profile.");
     String title = clean(body.get("title"), 140);
-    String text = clean(body.get("text"), 1000);
+    String text = clean(body.get("text"), 4000);
     String place = clean(body.get("placeName"), 120);
+    String cover = media(body.get("coverUrl"));
+    List<String> images = mediaList(body.get("imageUrls"), 6);
     String starts = clean(body.get("startsAt"), 40);
     Double lat = coord(body.get("lat"), -90, 90);
     Double lng = coord(body.get("lng"), -180, 180);
@@ -585,6 +587,8 @@ public class CommunityActions {
     event.put("title", title);
     event.put("text", text);
     event.put("placeName", place);
+    putIf(event, "coverUrl", cover);
+    if (!images.isEmpty()) event.put("imageUrls", images);
     event.put("lat", lat);
     event.put("lng", lng);
     event.put("startsAt", starts);
@@ -713,6 +717,16 @@ public class CommunityActions {
     if (text.isEmpty()) return null;
     if (MEDIA.matcher(text).matches() || text.matches("^https://\\S+$")) return text.length() > 1000 ? text.substring(0, 1000) : text;
     return null;
+  }
+
+  private static List<String> mediaList(Object value, int max) {
+    List<String> out = new ArrayList<>();
+    if (!(value instanceof List<?> list)) return out;
+    for (Object item : list) {
+      String url = media(item);
+      if (url != null && !out.contains(url) && out.size() < max) out.add(url);
+    }
+    return out;
   }
 
   private static String socialUrl(Object value, String... hosts) {

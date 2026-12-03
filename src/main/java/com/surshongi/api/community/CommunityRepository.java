@@ -720,6 +720,9 @@ public class CommunityRepository {
     row.put("title", str(doc.get("title")));
     row.put("text", str(doc.get("text")));
     row.put("placeName", str(doc.get("placeName")));
+    put(row, "coverUrl", strOrNull(doc.get("coverUrl")));
+    List<String> images = strings(doc.get("imageUrls"));
+    if (!images.isEmpty()) row.put("imageUrls", images);
     row.put("lat", doc.get("lat") instanceof Number lat ? lat.doubleValue() : 0d);
     row.put("lng", doc.get("lng") instanceof Number lng ? lng.doubleValue() : 0d);
     row.put("startsAt", iso(doc.get("startsAt")));
