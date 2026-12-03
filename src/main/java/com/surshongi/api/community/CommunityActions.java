@@ -71,6 +71,10 @@ public class CommunityActions {
       case "submitBkashTrx" -> submitTrx(me, body, db);
       case "confirmBkashPayment" -> confirmTrx(me, body, db);
       case "disputeBkashPayment" -> disputeTrx(me, body, db);
+      case "createGroup" -> createGroup(me, body);
+      case "addGroupMember" -> addGroupMember(me, body, db);
+      case "removeGroupMember" -> removeGroupMember(me, body);
+      case "createEvent" -> createEvent(me, body);
       default -> throw new ApiException(400, "Unknown action");
     };
   }
@@ -241,7 +245,14 @@ public class CommunityActions {
     List<String> roles = strings(meUser.get("roles"));
     Map<String, Object> post = new LinkedHashMap<>();
     post.put("id", id("post-"));
-    post.put("musicianId", me);
+    String actAs = clean(body.get("actAs"), 48);
+    String author = me;
+    if (!actAs.isEmpty() && !actAs.equals(me)) {
+      if (!repo.canPostAs(me, actAs)) throw new ApiException(403, "You are not a member of this profile.");
+      author = actAs;
+    }
+    post.put("musicianId", author);
+    post.put("postedBy", me);
     String category = CATEGORIES.contains(str(body.get("category"))) ? str(body.get("category")) : "work";
     post.put("category", category);
     boolean gear = "gear".equals(category);
@@ -266,7 +277,7 @@ public class CommunityActions {
   private Map<String, Object> updatePost(String me, Map<String, Object> body, Map<String, Object> db) {
     Map<String, Object> existing = find(posts(db), str(body.get("postId")));
     if (existing == null) throw new ApiException(404, "Post not found.");
-    if (!me.equals(existing.get("musicianId"))) throw new ApiException(403, "Only the author of this post can edit it.");
+    if (!canEdit(me, existing)) throw new ApiException(403, "Only the author of this post can edit it.");
     String title = clean(body.get("title"), 140);
     String text = clean(body.get("text"), 2000);
     if (title.isEmpty() || text.isEmpty()) throw new ApiException(400, "Title and text are required.");
@@ -289,7 +300,7 @@ public class CommunityActions {
   private Map<String, Object> deletePost(String me, Map<String, Object> body, Map<String, Object> db) {
     Map<String, Object> existing = find(posts(db), str(body.get("postId")));
     if (existing == null) throw new ApiException(404, "Post not found.");
-    if (!me.equals(existing.get("musicianId"))) throw new ApiException(403, "Only the author of this post can delete it.");
+    if (!canEdit(me, existing)) throw new ApiException(403, "Only the author of this post can delete it.");
     repo.deletePost(str(existing.get("id")), me);
     return respond(me, Map.of());
   }
@@ -503,6 +514,95 @@ public class CommunityActions {
     body.put("db", scope(fresh, me));
     body.put("user", user);
     return body;
+  }
+
+  private Map<String, Object> createGroup(String me, Map<String, Object> body) {
+    String kind = "agency".equals(str(body.get("kind"))) ? "agency" : "group";
+    String name = clean(body.get("name"), 80);
+    String city = clean(body.get("city"), 60);
+    String bio = clean(body.get("bio"), 500);
+    if (name.isEmpty() || city.isEmpty() || bio.length() < 20) {
+      throw new ApiException(400, "Name, city, and a short description are required.");
+    }
+    Map<String, Object> group = new LinkedHashMap<>();
+    String id = id("grp-");
+    group.put("id", id);
+    group.put("ownerId", me);
+    group.put("kind", kind);
+    group.put("name", name);
+    group.put("nameBn", name);
+    group.put("city", city);
+    group.put("cityBn", city);
+    group.put("cityTerms", List.of(city.toLowerCase()));
+    group.put("bio", bio);
+    group.put("bioBn", bio);
+    group.put("memberIds", List.of());
+    group.put("instruments", List.of());
+    group.put("genres", List.of());
+    putIf(group, "avatarUrl", media(body.get("avatarUrl")));
+    group.put("createdAt", now());
+    repo.insertGroup(group);
+    return respond(me, Map.of("groupId", id));
+  }
+
+  private Map<String, Object> addGroupMember(String me, Map<String, Object> body, Map<String, Object> db) {
+    String groupId = clean(body.get("groupId"), 48);
+    String memberId = clean(body.get("memberId"), 48);
+    Map<String, Object> person = find(users(db), memberId);
+    if (person == null || person.get("ownerId") != null) throw new ApiException(404, "That person is not on SurShongi.");
+    if (!repo.addGroupMember(groupId, me, memberId)) throw new ApiException(403, "Only the owner can add a member.");
+    return respond(me, Map.of());
+  }
+
+  private Map<String, Object> removeGroupMember(String me, Map<String, Object> body) {
+    String groupId = clean(body.get("groupId"), 48);
+    String memberId = clean(body.get("memberId"), 48);
+    if (!repo.removeGroupMember(groupId, me, memberId)) throw new ApiException(403, "Only the owner can remove a member.");
+    return respond(me, Map.of());
+  }
+
+  private Map<String, Object> createEvent(String me, Map<String, Object> body) {
+    String host = clean(body.get("hostId"), 48);
+    if (host.isEmpty()) host = me;
+    else if (!host.equals(me) && !repo.canPostAs(me, host)) throw new ApiException(403, "You cannot publish for this profile.");
+    String title = clean(body.get("title"), 140);
+    String text = clean(body.get("text"), 1000);
+    String place = clean(body.get("placeName"), 120);
+    String starts = clean(body.get("startsAt"), 40);
+    Double lat = coord(body.get("lat"), -90, 90);
+    Double lng = coord(body.get("lng"), -180, 180);
+    if (title.isEmpty() || place.isEmpty() || starts.isEmpty() || lat == null || lng == null) {
+      throw new ApiException(400, "Title, time, place, and a map pin are required.");
+    }
+    try {
+      Instant.parse(starts);
+    } catch (RuntimeException ex) {
+      throw new ApiException(400, "The event time is not valid.");
+    }
+    Map<String, Object> event = new LinkedHashMap<>();
+    event.put("id", id("evt-"));
+    event.put("hostId", host);
+    event.put("title", title);
+    event.put("text", text);
+    event.put("placeName", place);
+    event.put("lat", lat);
+    event.put("lng", lng);
+    event.put("startsAt", starts);
+    event.put("createdAt", now());
+    repo.insertEvent(event);
+    return respond(me, Map.of("eventId", event.get("id")));
+  }
+
+  private boolean canEdit(String me, Map<String, Object> existing) {
+    if (me.equals(existing.get("musicianId")) || me.equals(existing.get("postedBy"))) return true;
+    return repo.canPostAs(me, str(existing.get("musicianId")));
+  }
+
+  private static Double coord(Object value, double min, double max) {
+    if (!(value instanceof Number n) || !Double.isFinite(n.doubleValue())) return null;
+    double number = n.doubleValue();
+    if (number < min || number > max) return null;
+    return number;
   }
 
   private Map<String, Object> respond(String me, Map<String, Object> extra) {

@@ -77,7 +77,21 @@ public class SearchService {
         .comparingInt((Map<String, Object> hit) -> -((Number) hit.get("similarity")).intValue())
         .thenComparingDouble(hit -> -number(userOf(hit).get("rating"))));
     body.put("hits", hits);
+    body.put("events", eventHits(query, tokens));
     return body;
+  }
+
+  private List<Map<String, Object>> eventHits(String query, List<String> tokens) {
+    String lower = query.toLowerCase(Locale.ROOT);
+    List<Map<String, Object>> events = new ArrayList<>();
+    for (Map<String, Object> event : repo.events()) {
+      String hay = (str(event.get("title")) + " " + str(event.get("placeName")) + " " + str(event.get("text"))).toLowerCase(Locale.ROOT);
+      boolean matched = hay.contains(lower) || tokens.stream().anyMatch(hay::contains);
+      if (!matched) continue;
+      events.add(event);
+      if (events.size() == 8) break;
+    }
+    return events;
   }
 
   private Hit match(String query, List<String> tokens, Map<String, Object> user, Map<String, Object> db) {

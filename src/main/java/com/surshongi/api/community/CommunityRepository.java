@@ -28,7 +28,7 @@ public class CommunityRepository {
       DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
   private static final Set<String> DATE_KEYS = Set.of(
       "createdAt", "updatedAt", "readAt", "emailNotifiedAt", "paymentSubmittedAt",
-      "paymentConfirmedAt", "deliveredAt", "completedAt");
+      "paymentConfirmedAt", "deliveredAt", "completedAt", "startsAt");
 
   private final MongoTemplate mongo;
 
@@ -38,7 +38,9 @@ public class CommunityRepository {
 
   public Map<String, Object> read() {
     Map<String, Object> db = new LinkedHashMap<>();
-    db.put("users", mapAll("users", this::user, createdDesc()));
+    List<Map<String, Object>> people = mapAll("users", this::user, createdDesc());
+    people.addAll(mapAll("groups", this::groupUser, createdDesc()));
+    db.put("users", people);
     db.put("collections", mapAll("showcase_items", this::collection, createdDesc()));
     db.put("posts", mapAll("community_posts", this::post, createdDesc()));
     Map<String, List<String>> follows = new LinkedHashMap<>();
@@ -107,7 +109,63 @@ public class CommunityRepository {
   }
 
   public List<Map<String, Object>> usersByIds(List<String> ids) {
-    return byIds("users", ids, this::user);
+    List<Map<String, Object>> rows = new ArrayList<>(byIds("users", ids, this::user));
+    java.util.Set<String> found = new java.util.HashSet<>();
+    for (Map<String, Object> row : rows) found.add(str(row.get("id")));
+    for (Map<String, Object> group : byIds("groups", ids, this::groupUser)) {
+      if (!found.contains(str(group.get("id")))) rows.add(group);
+    }
+    return rows;
+  }
+
+  public Document groupDoc(String id) {
+    return find("groups", id);
+  }
+
+  public boolean canPostAs(String userId, String groupId) {
+    Document group = find("groups", groupId);
+    if (group == null || userId == null) return false;
+    if (userId.equals(str(group.get("ownerId")))) return true;
+    return strings(group.get("memberIds")).contains(userId);
+  }
+
+  public void insertGroup(Map<String, Object> group) {
+    mongo.save(toDoc(str(group.get("id")), group), "groups");
+  }
+
+  public boolean addGroupMember(String groupId, String ownerId, String memberId) {
+    Document group = find("groups", groupId);
+    if (group == null || !ownerId.equals(str(group.get("ownerId"))) || ownerId.equals(memberId)) return false;
+    List<String> members = new ArrayList<>(strings(group.get("memberIds")));
+    if (members.contains(memberId)) return true;
+    if (members.size() >= 24) return false;
+    members.add(memberId);
+    saveGroupMembers(groupId, ownerId, members);
+    return true;
+  }
+
+  public boolean removeGroupMember(String groupId, String ownerId, String memberId) {
+    Document group = find("groups", groupId);
+    if (group == null || !ownerId.equals(str(group.get("ownerId")))) return false;
+    List<String> members = new ArrayList<>(strings(group.get("memberIds")));
+    members.remove(memberId);
+    saveGroupMembers(groupId, ownerId, members);
+    return true;
+  }
+
+  public void saveGroupMembers(String groupId, String ownerId, List<String> memberIds) {
+    mongo.updateFirst(
+        Query.query(Criteria.where("_id").is(groupId).and("ownerId").is(ownerId)),
+        new Update().set("memberIds", memberIds),
+        "groups");
+  }
+
+  public void insertEvent(Map<String, Object> event) {
+    mongo.save(toDoc(str(event.get("id")), event), "events");
+  }
+
+  public List<Map<String, Object>> events() {
+    return mapAll("events", this::eventRow, Sort.by(Sort.Direction.ASC, "startsAt"));
   }
 
   public String publicName(String id) {
@@ -598,6 +656,7 @@ public class CommunityRepository {
     Map<String, Object> row = new LinkedHashMap<>();
     row.put("id", idOf(doc));
     row.put("musicianId", str(doc.get("musicianId")));
+    put(row, "postedBy", strOrNull(doc.get("postedBy")));
     row.put("category", str(doc.get("category")));
     row.put("title", str(doc.get("title")));
     row.put("titleBn", str(doc.get("titleBn")));
@@ -611,6 +670,59 @@ public class CommunityRepository {
     put(row, "audioSrc", strOrNull(doc.get("audioSrc")));
     row.put("loves", num(doc.get("loves")));
     row.put("lovedBy", strings(doc.get("lovedBy")));
+    row.put("createdAt", iso(doc.get("createdAt")));
+    return row;
+  }
+
+  private Map<String, Object> groupUser(Document doc) {
+    Map<String, Object> row = new LinkedHashMap<>();
+    String kind = "agency".equals(str(doc.get("kind"))) ? "agency" : "group";
+    row.put("id", idOf(doc));
+    row.put("ownerId", str(doc.get("ownerId")));
+    row.put("memberIds", strings(doc.get("memberIds")));
+    row.put("accountKind", kind);
+    put(row, "avatarUrl", strOrNull(doc.get("avatarUrl")));
+    put(row, "coverUrl", strOrNull(doc.get("coverUrl")));
+    row.put("coverPositionY", 50);
+    row.put("isPrivate", false);
+    row.put("selfieVerified", false);
+    row.put("profileCompleted", true);
+    row.put("name", str(doc.get("name")));
+    row.put("nameBn", str(doc.get("nameBn")).isEmpty() ? str(doc.get("name")) : str(doc.get("nameBn")));
+    row.put("city", str(doc.get("city")));
+    row.put("cityBn", str(doc.get("cityBn")).isEmpty() ? str(doc.get("city")) : str(doc.get("cityBn")));
+    row.put("cityTerms", strings(doc.get("cityTerms")));
+    row.put("roles", List.of());
+    row.put("instruments", strings(doc.get("instruments")));
+    row.put("instrumentsBn", strings(doc.get("instrumentsBn")));
+    row.put("genres", strings(doc.get("genres")));
+    row.put("genresBn", strings(doc.get("genresBn")));
+    row.put("genreTerms", strings(doc.get("genreTerms")));
+    row.put("languages", List.of("Bangla", "English"));
+    row.put("languagesBn", List.of("বাংলা", "ইংরেজি"));
+    row.put("languageTerms", List.of("bangla", "বাংলা", "english", "ইংরেজি"));
+    row.put("bio", str(doc.get("bio")));
+    row.put("bioBn", str(doc.get("bioBn")).isEmpty() ? str(doc.get("bio")) : str(doc.get("bioBn")));
+    row.put("openToWork", "agency".equals(kind));
+    row.put("mood", List.of());
+    row.put("moodBn", List.of());
+    row.put("moodTerms", List.of());
+    row.put("followers", 0);
+    row.put("rating", 5.0);
+    row.put("ratingCount", 0);
+    return row;
+  }
+
+  private Map<String, Object> eventRow(Document doc) {
+    Map<String, Object> row = new LinkedHashMap<>();
+    row.put("id", idOf(doc));
+    row.put("hostId", str(doc.get("hostId")));
+    row.put("title", str(doc.get("title")));
+    row.put("text", str(doc.get("text")));
+    row.put("placeName", str(doc.get("placeName")));
+    row.put("lat", doc.get("lat") instanceof Number lat ? lat.doubleValue() : 0d);
+    row.put("lng", doc.get("lng") instanceof Number lng ? lng.doubleValue() : 0d);
+    row.put("startsAt", iso(doc.get("startsAt")));
     row.put("createdAt", iso(doc.get("createdAt")));
     return row;
   }
