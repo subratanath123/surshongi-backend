@@ -52,6 +52,7 @@ public class FeedService {
       safeAuthor.remove("phone");
       safeAuthor.remove("bkashNumber");
       safeAuthor.remove("feedPreferences");
+      safeAuthor.remove("isAdmin");
       Map<String, Object> card = new LinkedHashMap<>();
       card.put("post", post);
       card.put("author", safeAuthor);

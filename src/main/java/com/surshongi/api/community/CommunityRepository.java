@@ -272,10 +272,63 @@ public class CommunityRepository {
     return user == null ? null : strOrNull(user.get("name"));
   }
 
+  /** Just enough to build a link preview; private profiles only reveal their name. */
+  public Map<String, Object> publicProfile(String id) {
+    Document user = find("users", id);
+    if (user == null) {
+      Document group = find("groups", id);
+      if (group != null) {
+        user = new Document(group);
+        user.put("accountKind", "agency".equals(str(group.get("kind"))) ? "agency" : "group");
+        user.remove("isPrivate");
+      }
+    }
+    if (user == null || strOrNull(user.get("name")) == null) return null;
+    Map<String, Object> row = new LinkedHashMap<>();
+    row.put("name", str(user.get("name")));
+    if (bool(user.get("isPrivate"))) return row;
+    put(row, "nameBn", strOrNull(user.get("nameBn")));
+    put(row, "accountKind", strOrNull(user.get("accountKind")));
+    put(row, "city", strOrNull(user.get("city")));
+    String bio = str(user.get("bio")).replaceAll("\\s+", " ").trim();
+    if (!bio.isEmpty()) row.put("bio", bio.length() > 280 ? bio.substring(0, 277) + "…" : bio);
+    put(row, "avatarUrl", strOrNull(user.get("avatarUrl")));
+    put(row, "coverUrl", strOrNull(user.get("coverUrl")));
+    row.put("roles", strings(user.get("roles")));
+    row.put("instruments", strings(user.get("instruments")));
+    return row;
+  }
+
+  public boolean isGroupAccount(String userId) {
+    if (find("groups", userId) != null) return true;
+    Document doc = find("users", userId);
+    return doc != null && (doc.get("ownerId") != null || "group".equals(strOrNull(doc.get("accountKind"))));
+  }
+
+  public void setAdmin(String userId, boolean admin) {
+    Update update = admin ? new Update().set("isAdmin", true) : new Update().unset("isAdmin");
+    mongo.updateFirst(Query.query(Criteria.where("_id").is(userId)), update, "users");
+  }
+
+  public List<Map<String, Object>> adminUsers() {
+    List<Map<String, Object>> rows = new ArrayList<>();
+    for (Document doc : mongo.find(Query.query(Criteria.where("isAdmin").is(true)), Document.class, "users")) {
+      Map<String, Object> row = new LinkedHashMap<>();
+      row.put("id", idOf(doc));
+      row.put("name", str(doc.get("name")));
+      put(row, "email", strOrNull(doc.get("email")));
+      put(row, "avatarUrl", strOrNull(doc.get("avatarUrl")));
+      rows.add(row);
+    }
+    return rows;
+  }
+
   public void upsertUser(Map<String, Object> user) {
     String id = str(user.get("id"));
     Document existing = find("users", id);
     Document doc = toDoc(id, user);
+    doc.remove("isAdmin");
+    if (existing != null && bool(existing.get("isAdmin"))) doc.put("isAdmin", true);
     if (existing == null) {
       doc.put("selfieVerified", false);
       doc.putIfAbsent("feedPreferences", List.of());
@@ -348,6 +401,23 @@ public class CommunityRepository {
 
   public void insertShowcase(Map<String, Object> item) {
     mongo.save(toDoc(str(item.get("id")), item), "showcase_items");
+  }
+
+  public void updateShowcase(String itemId, String kind, String title, String youtube, String audio, String duration) {
+    Update update = new Update()
+        .set("kind", kind)
+        .set("title", title)
+        .set("titleBn", title)
+        .set("duration", duration);
+    if (youtube == null) update.unset("youtubeId");
+    else update.set("youtubeId", youtube);
+    if (audio == null) update.unset("audioSrc");
+    else update.set("audioSrc", audio);
+    mongo.updateFirst(byId(itemId), update, "showcase_items");
+  }
+
+  public void deleteShowcase(String itemId) {
+    mongo.remove(byId(itemId), "showcase_items");
   }
 
   public void insertPost(Map<String, Object> post) {
@@ -708,6 +778,7 @@ public class CommunityRepository {
     row.put("selfieVerified", bool(doc.get("selfieVerified")));
     row.put("feedPreferences", strings(doc.get("feedPreferences")));
     row.put("profileCompleted", bool(doc.get("profileCompleted")));
+    if (bool(doc.get("isAdmin"))) row.put("isAdmin", true);
     String accountKind = strOrNull(doc.get("accountKind"));
     if ("agency".equals(accountKind) || "member".equals(accountKind) || "musician".equals(accountKind)) {
       row.put("accountKind", accountKind);

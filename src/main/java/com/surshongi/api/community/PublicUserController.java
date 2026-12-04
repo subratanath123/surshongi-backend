@@ -14,8 +14,8 @@ public class PublicUserController {
   }
 
   @GetMapping("/api/users/{id}/public")
-  public Map<String, Object> name(@PathVariable String id) {
-    String name = repo.publicName(id);
-    return name == null ? Map.of() : Map.of("name", name);
+  public Map<String, Object> profile(@PathVariable String id) {
+    Map<String, Object> profile = repo.publicProfile(id);
+    return profile == null ? Map.of() : profile;
   }
 }

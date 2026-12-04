@@ -61,6 +61,8 @@ public class CommunityActions {
       case "verifySelfie" -> selfie(me, body);
       case "updateFeedPreferences" -> preferences(me, body);
       case "addCollectionItem" -> collection(me, body);
+      case "updateCollectionItem" -> updateCollection(me, body, db);
+      case "deleteCollectionItem" -> deleteCollection(me, body, db);
       case "createPost" -> createPost(me, body, meUser);
       case "updatePost" -> updatePost(me, body, db);
       case "deletePost" -> deletePost(me, body, db);
@@ -262,6 +264,34 @@ public class CommunityActions {
         now());
     repo.insertShowcase(item);
     return respond(me, Map.of("item", item));
+  }
+
+  private Map<String, Object> updateCollection(String me, Map<String, Object> body, Map<String, Object> db) {
+    Map<String, Object> existing = find(collections(db), str(body.get("itemId")));
+    if (existing == null) throw new ApiException(404, "Item not found.");
+    if (!canEdit(me, existing)) throw new ApiException(403, "You cannot change this item.");
+    String title = clean(body.get("title"), 140);
+    if (title.isEmpty()) throw new ApiException(400, "Title is required.");
+    String kind = "youtube".equals(body.get("kind")) ? "youtube" : "audio";
+    String youtubeId = youtube(body.get("youtubeId"));
+    String audioSrc = media(body.get("audioSrc"));
+    if ("youtube".equals(kind) ? youtubeId == null : audioSrc == null) {
+      throw new ApiException(400, "A valid YouTube link or audio file is required.");
+    }
+    repo.updateShowcase(
+        str(existing.get("id")), kind, title,
+        "youtube".equals(kind) ? youtubeId : null,
+        "audio".equals(kind) ? audioSrc : null,
+        "youtube".equals(kind) ? "Video" : "Audio");
+    return respond(me, Map.of());
+  }
+
+  private Map<String, Object> deleteCollection(String me, Map<String, Object> body, Map<String, Object> db) {
+    Map<String, Object> existing = find(collections(db), str(body.get("itemId")));
+    if (existing == null) throw new ApiException(404, "Item not found.");
+    if (!canEdit(me, existing)) throw new ApiException(403, "You cannot remove this item.");
+    repo.deleteShowcase(str(existing.get("id")));
+    return respond(me, Map.of());
   }
 
   private Map<String, Object> createPost(String me, Map<String, Object> body, Map<String, Object> meUser) {
@@ -792,6 +822,7 @@ public class CommunityActions {
         copy.remove("email");
         copy.remove("googleSub");
         copy.remove("feedPreferences");
+        copy.remove("isAdmin");
       }
       users.add(copy);
     }

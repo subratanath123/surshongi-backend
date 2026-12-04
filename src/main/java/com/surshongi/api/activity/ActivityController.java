@@ -7,6 +7,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
@@ -54,16 +55,41 @@ public class ActivityController {
       @RequestParam(required = false) String view,
       @RequestParam(required = false, defaultValue = "7") int days,
       @RequestParam(required = false) String actor) {
-    String userId = sessions.userId(request);
-    Map<String, Object> user = userId == null ? null : repo.userById(userId);
-    String email = user == null ? "" : text(user.get("email"));
-    if (!activity.isAdmin(email)) throw new ApiException(403, "This view is only for the admin account.");
+    Map<String, Object> user = requireAdmin(request);
     if ("stats".equals(view)) return activity.stats(days);
+    if ("admins".equals(view)) {
+      if (!activity.isAdmin(text(user.get("email")))) throw new ApiException(403, "Only the main admin can manage admins.");
+      return Map.of("admins", repo.adminUsers(), "superAdmin", ActivityService.ADMIN_EMAIL);
+    }
     if ("journey".equals(view)) {
       if (actor == null || actor.isBlank()) throw new ApiException(400, "Pick a person first.");
       return Map.of("events", activity.journey(actor.trim()));
     }
     return Map.of("events", activity.recent());
+  }
+
+  @PutMapping({"/community-activity", "/api/community-activity"})
+  public Map<String, Object> setAdmin(HttpServletRequest request, @RequestBody Map<String, Object> body) {
+    Map<String, Object> me = requireAdmin(request);
+    if (!activity.isAdmin(text(me.get("email")))) throw new ApiException(403, "Only the main admin can manage admins.");
+    String targetId = text(body.get("userId")).trim();
+    Map<String, Object> target = targetId.isEmpty() ? null : repo.userById(targetId);
+    if (target == null) throw new ApiException(404, "That person was not found.");
+    if (activity.isAdmin(text(target.get("email")))) throw new ApiException(400, "The main admin always stays an admin.");
+    if (repo.isGroupAccount(targetId)) {
+      throw new ApiException(400, "Only personal accounts can be admins.");
+    }
+    repo.setAdmin(targetId, Boolean.TRUE.equals(body.get("admin")));
+    return Map.of("admins", repo.adminUsers());
+  }
+
+  private Map<String, Object> requireAdmin(HttpServletRequest request) {
+    String userId = sessions.userId(request);
+    Map<String, Object> user = userId == null ? null : repo.userById(userId);
+    if (user == null || !(activity.isAdmin(text(user.get("email"))) || Boolean.TRUE.equals(user.get("isAdmin")))) {
+      throw new ApiException(403, "This view is only for admin accounts.");
+    }
+    return user;
   }
 
   static String device(String agent) {

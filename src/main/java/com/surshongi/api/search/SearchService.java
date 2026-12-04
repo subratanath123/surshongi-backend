@@ -57,6 +57,7 @@ public class SearchService {
       Map<String, Object> copy = new LinkedHashMap<>(user);
       copy.remove("email");
       copy.remove("googleSub");
+      copy.remove("isAdmin");
       row.put("user", copy);
       row.put("similarity", Math.min(99, Math.round(hit.score * 100)));
       row.put("reasons", hit.reasons.isEmpty() ? List.of("semantic") : hit.reasons);
