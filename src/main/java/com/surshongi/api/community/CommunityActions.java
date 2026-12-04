@@ -110,8 +110,8 @@ public class CommunityActions {
     List<String> missing = new ArrayList<>();
     if (name.isEmpty()) missing.add("name");
     if (city.isEmpty()) missing.add("city");
-    if (bio.length() < BIO_MIN) missing.add("bio");
     if (!"member".equals(kind)) {
+      if (bio.length() < BIO_MIN) missing.add("bio");
       if (instrumentsRaw.isEmpty()) missing.add("instruments");
       if (genresRaw.isEmpty()) missing.add("genres");
       if (price <= 0) missing.add("price");
