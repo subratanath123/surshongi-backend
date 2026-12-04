@@ -24,17 +24,21 @@ public class CommunityActions {
   private static final Pattern MEDIA = Pattern.compile("^/(uploads|media|covers)/[\\w.-]+$");
   private static final Set<String> CATEGORIES = Set.of("work", "offering", "collab", "gear");
   private static final Set<String> VIDEO = Set.of(".mp4", ".webm", ".mov", ".m4v", ".mkv");
+  private static final Set<String> EVENT_RSVP = Set.of("going", "interested", "notGoing");
+  private static final Set<String> EVENT_REACTIONS = Set.of("like", "love", "haha", "wow", "sad", "angry");
   private static final int BIO_MIN = 30;
   private static final int BIO_MAX = 600;
 
   private final CommunityRepository repo;
   private final MailService mail;
   private final PushService push;
+  private final EventService events;
 
-  public CommunityActions(CommunityRepository repo, MailService mail, PushService push) {
+  public CommunityActions(CommunityRepository repo, MailService mail, PushService push, EventService events) {
     this.repo = repo;
     this.mail = mail;
     this.push = push;
+    this.events = events;
   }
 
   public Map<String, Object> databaseFor(String viewerId) {
@@ -81,6 +85,10 @@ public class CommunityActions {
       case "markNotificationsRead" -> markNotificationsRead(me);
       case "removeGroupMember" -> removeGroupMember(me, body);
       case "createEvent" -> createEvent(me, body);
+      case "rsvpEvent" -> rsvpEvent(me, body, meUser);
+      case "reactEvent" -> reactEvent(me, body);
+      case "commentEvent" -> commentEvent(me, body, meUser);
+      case "deleteEventComment" -> deleteEventComment(me, body);
       default -> throw new ApiException(400, "Unknown action");
     };
   }
@@ -686,6 +694,73 @@ public class CommunityActions {
     event.put("createdAt", now());
     repo.insertEvent(event);
     return respond(me, Map.of("eventId", event.get("id")));
+  }
+
+  private Map<String, Object> existingEvent(Map<String, Object> body) {
+    Map<String, Object> event = repo.event(clean(body.get("eventId"), 48));
+    if (event == null) throw new ApiException(404, "Event not found.");
+    return event;
+  }
+
+  /** Group events notify the group's owner. */
+  private String eventOwner(Map<String, Object> event) {
+    String hostId = str(event.get("hostId"));
+    var group = repo.groupDoc(hostId);
+    return group == null ? hostId : str(group.get("ownerId"));
+  }
+
+  private Map<String, Object> rsvpEvent(String me, Map<String, Object> body, Map<String, Object> meUser) {
+    Map<String, Object> event = existingEvent(body);
+    String status = str(body.get("status"));
+    if (!EVENT_RSVP.contains(status)) status = null;
+    String eventId = str(event.get("id"));
+    repo.setEventRsvp(eventId, me, status);
+    String owner = eventOwner(event);
+    if ("going".equals(status) && !repo.hasNotice(owner, "eventGoing", me, eventId)) {
+      repo.insertNotice(owner, "eventGoing", me, eventId);
+      if (!me.equals(owner)) {
+        push.notify(owner, str(meUser.get("name")) + " is going", str(event.get("title")), "/events/" + eventId);
+      }
+    }
+    return Map.of("event", events.one(eventId));
+  }
+
+  private Map<String, Object> reactEvent(String me, Map<String, Object> body) {
+    Map<String, Object> event = existingEvent(body);
+    String type = str(body.get("reaction"));
+    repo.setEventReaction(str(event.get("id")), me, EVENT_REACTIONS.contains(type) ? type : null);
+    return Map.of("event", events.one(str(event.get("id"))));
+  }
+
+  private Map<String, Object> commentEvent(String me, Map<String, Object> body, Map<String, Object> meUser) {
+    Map<String, Object> event = existingEvent(body);
+    String text = clean(body.get("text"), 1000);
+    if (text.isEmpty()) throw new ApiException(400, "Write a comment first.");
+    String eventId = str(event.get("id"));
+    Map<String, Object> comment = new LinkedHashMap<>();
+    comment.put("id", id("ecm-"));
+    comment.put("eventId", eventId);
+    comment.put("userId", me);
+    comment.put("text", text);
+    comment.put("createdAt", now());
+    repo.insertEventComment(comment);
+    String owner = eventOwner(event);
+    repo.insertNotice(owner, "eventComment", me, eventId);
+    if (!me.equals(owner)) {
+      String preview = text.length() > 90 ? text.substring(0, 90) + "…" : text;
+      push.notify(owner, str(meUser.get("name")) + " commented on " + str(event.get("title")), preview, "/events/" + eventId);
+    }
+    return Map.of("event", events.one(eventId));
+  }
+
+  private Map<String, Object> deleteEventComment(String me, Map<String, Object> body) {
+    Map<String, Object> comment = repo.eventComment(clean(body.get("commentId"), 48));
+    if (comment == null) throw new ApiException(404, "Comment not found.");
+    Map<String, Object> event = repo.event(str(comment.get("eventId")));
+    boolean host = event != null && (me.equals(event.get("hostId")) || repo.canPostAs(me, str(event.get("hostId"))));
+    if (!me.equals(comment.get("userId")) && !host) throw new ApiException(403, "You can only delete your own comment.");
+    repo.deleteEventComment(str(comment.get("id")));
+    return Map.of("event", event == null ? Map.of() : events.one(str(event.get("id"))));
   }
 
   private boolean canEdit(String me, Map<String, Object> existing) {

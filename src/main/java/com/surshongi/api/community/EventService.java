@@ -5,9 +5,11 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import org.springframework.stereotype.Service;
 
 @Service
@@ -54,21 +56,41 @@ public class EventService {
     return body;
   }
 
-  private Map<String, Object> decorate(Map<String, Object> event) {
+  public Map<String, Object> one(String id) {
+    Map<String, Object> event = repo.event(id);
+    return event == null ? null : decorate(event);
+  }
+
+  /** Adds the host, the comments, and short profiles for everyone the card shows. */
+  Map<String, Object> decorate(Map<String, Object> event) {
     Map<String, Object> copy = new LinkedHashMap<>(event);
     String hostId = String.valueOf(event.get("hostId"));
-    List<Map<String, Object>> hosts = repo.usersByIds(List.of(hostId));
-    if (!hosts.isEmpty()) {
-      Map<String, Object> host = hosts.get(0);
-      Map<String, Object> brief = new LinkedHashMap<>();
-      brief.put("id", host.get("id"));
-      brief.put("name", host.get("name"));
-      brief.put("nameBn", host.get("nameBn"));
-      brief.put("avatarUrl", host.get("avatarUrl"));
-      brief.put("accountKind", host.get("accountKind"));
-      copy.put("host", brief);
+    List<Map<String, Object>> comments = repo.eventComments(String.valueOf(event.get("id")));
+    Set<String> ids = new LinkedHashSet<>();
+    ids.add(hostId);
+    for (Map<String, Object> comment : comments) ids.add(String.valueOf(comment.get("userId")));
+    for (Object going : list(event.get("goingIds"))) {
+      if (ids.size() >= 60) break;
+      ids.add(String.valueOf(going));
     }
+    Map<String, Object> people = new LinkedHashMap<>();
+    for (Map<String, Object> person : repo.usersByIds(new ArrayList<>(ids))) {
+      Map<String, Object> brief = new LinkedHashMap<>();
+      brief.put("id", person.get("id"));
+      brief.put("name", person.get("name"));
+      brief.put("nameBn", person.get("nameBn"));
+      brief.put("avatarUrl", person.get("avatarUrl"));
+      brief.put("accountKind", person.get("accountKind"));
+      people.put(String.valueOf(person.get("id")), brief);
+    }
+    if (people.get(hostId) != null) copy.put("host", people.get(hostId));
+    copy.put("comments", comments);
+    copy.put("people", people);
     return copy;
+  }
+
+  private static List<?> list(Object value) {
+    return value instanceof List<?> items ? items : List.of();
   }
 
   private static String haystack(Map<String, Object> event) {

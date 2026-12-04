@@ -178,6 +178,12 @@ public class CommunityRepository {
     mongo.save(doc, "notifications");
   }
 
+  public boolean hasNotice(String userId, String kind, String actorId, String targetId) {
+    return mongo.exists(
+        Query.query(Criteria.where("userId").is(userId).and("kind").is(kind).and("actorId").is(actorId).and("targetId").is(targetId)),
+        "notifications");
+  }
+
   public void markNoticesRead(String userId) {
     mongo.updateMulti(
         Query.query(Criteria.where("userId").is(userId).and("readAt").exists(false)),
@@ -202,6 +208,11 @@ public class CommunityRepository {
         Query.query(Criteria.where("_id").is(groupId).and("ownerId").is(ownerId)), "groups").getDeletedCount();
     if (removed == 0) return false;
     mongo.remove(Query.query(Criteria.where("musicianId").is(groupId)), "community_posts");
+    List<String> eventIds = new ArrayList<>();
+    for (Document event : mongo.find(Query.query(Criteria.where("hostId").is(groupId)), Document.class, "events")) {
+      eventIds.add(idOf(event));
+    }
+    mongo.remove(Query.query(Criteria.where("eventId").in(eventIds)), "event_comments");
     mongo.remove(Query.query(Criteria.where("hostId").is(groupId)), "events");
     return true;
   }
@@ -212,6 +223,48 @@ public class CommunityRepository {
 
   public List<Map<String, Object>> events() {
     return mapAll("events", this::eventRow, Sort.by(Sort.Direction.ASC, "startsAt"));
+  }
+
+  public Map<String, Object> event(String id) {
+    Document doc = find("events", id);
+    return doc == null ? null : eventRow(doc);
+  }
+
+  /** status is going, interested, notGoing, or null to clear the answer. */
+  public void setEventRsvp(String eventId, String userId, String status) {
+    mongo.updateFirst(byId(eventId),
+        new Update().pull("goingIds", userId).pull("interestedIds", userId).pull("notGoingIds", userId), "events");
+    if (status != null) mongo.updateFirst(byId(eventId), new Update().addToSet(status + "Ids", userId), "events");
+  }
+
+  public void setEventReaction(String eventId, String userId, String type) {
+    mongo.updateFirst(byId(eventId), new Update().pull("reactions", new Document("userId", userId)), "events");
+    if (type != null) {
+      mongo.updateFirst(byId(eventId),
+          new Update().push("reactions", new Document("userId", userId).append("type", type)), "events");
+    }
+  }
+
+  public void insertEventComment(Map<String, Object> comment) {
+    mongo.save(toDoc(str(comment.get("id")), comment), "event_comments");
+  }
+
+  public Map<String, Object> eventComment(String id) {
+    Document doc = find("event_comments", id);
+    return doc == null ? null : eventCommentRow(doc);
+  }
+
+  public List<Map<String, Object>> eventComments(String eventId) {
+    Query query = Query.query(Criteria.where("eventId").is(eventId))
+        .with(Sort.by(Sort.Direction.ASC, "createdAt"))
+        .limit(200);
+    List<Map<String, Object>> rows = new ArrayList<>();
+    for (Document doc : mongo.find(query, Document.class, "event_comments")) rows.add(eventCommentRow(doc));
+    return rows;
+  }
+
+  public void deleteEventComment(String id) {
+    mongo.remove(byId(id), "event_comments");
   }
 
   public String publicName(String id) {
@@ -788,6 +841,28 @@ public class CommunityRepository {
     row.put("lat", doc.get("lat") instanceof Number lat ? lat.doubleValue() : 0d);
     row.put("lng", doc.get("lng") instanceof Number lng ? lng.doubleValue() : 0d);
     row.put("startsAt", iso(doc.get("startsAt")));
+    row.put("createdAt", iso(doc.get("createdAt")));
+    row.put("goingIds", strings(doc.get("goingIds")));
+    row.put("interestedIds", strings(doc.get("interestedIds")));
+    row.put("notGoingIds", strings(doc.get("notGoingIds")));
+    List<Map<String, Object>> reactions = new ArrayList<>();
+    if (doc.get("reactions") instanceof List<?> list) {
+      for (Object item : list) {
+        if (item instanceof Document reaction) {
+          reactions.add(Map.of("userId", str(reaction.get("userId")), "type", str(reaction.get("type"))));
+        }
+      }
+    }
+    row.put("reactions", reactions);
+    return row;
+  }
+
+  private Map<String, Object> eventCommentRow(Document doc) {
+    Map<String, Object> row = new LinkedHashMap<>();
+    row.put("id", idOf(doc));
+    row.put("eventId", str(doc.get("eventId")));
+    row.put("userId", str(doc.get("userId")));
+    row.put("text", str(doc.get("text")));
     row.put("createdAt", iso(doc.get("createdAt")));
     return row;
   }
